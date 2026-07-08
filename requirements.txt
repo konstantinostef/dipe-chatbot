@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+openai
+python-dotenv
+chromadb
+fastembed
+pypdf
+langchain-text-splitters
+rank_bm25

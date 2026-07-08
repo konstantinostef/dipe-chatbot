@@ -1,0 +1,46 @@
+version: '3.8'
+
+networks:
+  chatbot_net:
+
+services:
+
+  python-app:
+    image: python:3.11-slim
+    container_name: chatbot_running
+    ports:
+      - "5000:5000"
+    volumes:
+      - /home/webuser/chatbot:/app
+    working_dir: /app
+    command: >
+      sh -c "pip install -r requirements.txt && python chatbot_server.py"
+    networks:
+      - chatbot_net
+    depends_on:
+      - chroma
+
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: chroma_db
+    ports:
+      - "8000:8000"        # optional: exposes Chroma UI on host for debugging
+    volumes:
+      - /home/webuser/chatbot/chroma_db:/chroma/chroma
+    networks:
+      - chatbot_net
+
+  indexer:
+    image: python:3.11-slim
+    container_name: chatbot_indexer
+    volumes:
+      - /home/webuser/chatbot:/app
+    working_dir: /app
+    command: >
+      sh -c "pip install -r requirements.txt && python indexer.py"
+    networks:
+      - chatbot_net
+    depends_on:
+      - chroma
+    profiles:
+      - indexing       # ← won't start automatically, only on demand
