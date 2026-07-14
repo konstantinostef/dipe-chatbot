@@ -16,3 +16,9 @@ env/
 Thumbs.db
 
 .env
+
+docker-compose.override.yml
+indexer.override.py
+chatbot_server.override.py
+chatbot_server.cleanwithoutrrf.py
+chatbot_server.withrrf.py

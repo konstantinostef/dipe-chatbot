@@ -10,8 +10,8 @@ from pypdf import PdfReader
 DOCS_DIR      = "./docs"
 COLLECTION    = "knowledge_base"
 EMBED_MODEL   = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-CHUNK_SIZE    = 1000
-CHUNK_OVERLAP = 150
+CHUNK_SIZE = 600       # Μικρότερα chunks δίνουν ακριβέστερο retrieval για τηλέφωνα/ονόματα
+CHUNK_OVERLAP = 100    # Επικάλυψη για να μην χάνεται το context
 
 embedder      = TextEmbedding(model_name=EMBED_MODEL)
 chroma_client = chromadb.HttpClient(host="chroma", port=8000)
@@ -22,7 +22,7 @@ header_splitter = MarkdownHeaderTextSplitter(
     strip_headers=False,  # True - removes header text from chunks | False - keeps it as part of the chunk content
 )
 char_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP
+    chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP, separators=["\n\n", "\n", " ", ""]
 )
 
 def file_hash(filepath: str) -> str:

@@ -1,43 +1,66 @@
-
-from pydantic import BaseModel, model_validator, Field
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, model_validator
+import os
+import json
+import uuid
+import re
 from datetime import datetime, timezone
-from openai import AsyncOpenAI
 from typing import Optional
 from dotenv import load_dotenv
-from rank_bm25 import BM25Okapi
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, model_validator, Field
+from openai import AsyncOpenAI
 import chromadb
 from fastembed import TextEmbedding
-import uuid
-import json
-import os
+from rank_bm25 import BM25Okapi
+from langsmith import traceable
 
-app = FastAPI(title="DeepSeek Chatbot API")
+app = FastAPI(title="ΔΠΕ Αχαΐας Chatbot API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict to your UI's domain in production
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- Configuration ---
 load_dotenv()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
-DEEPSEEK_MODEL   = "deepseek-chat"   # or "deepseek-reasoner" for DeepSeek-R1
+DEEPSEEK_MODEL   = "deepseek-chat"
+
 chroma_client = chromadb.HttpClient(host="chroma", port=8000)
 collection = chroma_client.get_or_create_collection(name="knowledge_base")
 embedder = TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
-# Φόρτωσε όλα τα chunks μία φορά at startup
-all_chunks = collection.get()["documents"]
-tokenized_chunks = [doc.split() for doc in all_chunks]
-bm25 = BM25Okapi(tokenized_chunks)
+
+# --- Greek Tokenizer for BM25 ---
+def strip_accents_and_lowercase(text: str) -> str:
+    """Αφαιρεί τόνους και μετατρέπει σε πεζά για καλύτερο BM25 matching."""
+    text = text.lower()
+    accents = {
+        'ά': 'α', 'έ': 'ε', 'ή': 'η', 'ί': 'ι', 'ό': 'ο', 'ύ': 'υ', 'ώ': 'ω',
+        'ϊ': 'ι', 'ϋ': 'υ', 'ΐ': 'ι', 'ΰ': 'υ'
+    }
+    for char, replacement in accents.items():
+        text = text.replace(char, replacement)
+    return text
+
+def greek_tokenizer(text: str) -> list[str]:
+    clean_text = strip_accents_and_lowercase(text)
+    return re.findall(r'\w+', clean_text)
+
+# --- Initializing BM25 from DB (Do not load raw files here) ---
+db_data = collection.get()
+all_chunks = db_data["documents"] if db_data and db_data["documents"] else []
+
+if all_chunks:
+    tokenized_chunks = [greek_tokenizer(doc) for doc in all_chunks]
+    bm25 = BM25Okapi(tokenized_chunks)
+else:
+    bm25 = None
+    print("⚠️ Προειδοποίηση: Η ChromaDB είναι άδεια! Τρέξτε πρώτα το indexer.py.")
 
 client = AsyncOpenAI(
-    api_key  = DEEPSEEK_API_KEY,
-    base_url = "https://api.deepseek.com",
+    api_key=DEEPSEEK_API_KEY,
+    base_url="https://api.deepseek.com",
 )
 
 # --- Schemas ---
@@ -45,12 +68,11 @@ class HistoryEntry(BaseModel):
     role: str
     content: str
 
-
 class ChatRequest(BaseModel):
-    message:    Optional[str] = None
-    text:       Optional[str] = None
-    response:   Optional[str] = None
-    history:    list[HistoryEntry] = []
+    message: Optional[str] = None
+    text: Optional[str] = None
+    response: Optional[str] = None
+    history: list[HistoryEntry] = []
     session_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
 
     @model_validator(mode="after")
@@ -62,7 +84,6 @@ class ChatRequest(BaseModel):
     @property
     def user_message(self) -> str:
         return self.message or self.text or self.response
-
 
 class ChatResponse(BaseModel):
     reply: str
@@ -82,68 +103,74 @@ async def log_conversation(session_id: str, user_message: str, bot_reply: str, h
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-def search_documents(query: str, n_results: int = 3) -> str:
-    # --- Semantic search (ό,τι έχεις ήδη) ---
+# Με το @traceable, η λειτουργία της ChromaDB καταγράφεται αυτόματα στο LangSmith Dashboard!
+@traceable(name="ChromaDB Local Retrieval")
+
+# --- Hybrid Search ---
+def search_documents(query: str, n_results: int = 20) -> str:
+    if not all_chunks:
+        return ""
+
+    # 1. Semantic Search
     query_embedding = list(embedder.embed([query]))[0]
     semantic_results = collection.query(
         query_embeddings=[query_embedding],
         n_results=n_results,
     )
-    semantic_chunks = semantic_results["documents"][0]
+    semantic_chunks = semantic_results["documents"][0] if semantic_results["documents"] else []
 
-    # --- BM25 keyword search ---
-    tokenized_query = query.split()
-    bm25_scores = bm25.get_scores(tokenized_query)
-    top_bm25_indices = sorted(
-        range(len(bm25_scores)),
-        key=lambda i: bm25_scores[i],
-        reverse=True
-    )[:n_results]
-    bm25_chunks = [all_chunks[i] for i in top_bm25_indices]
+    # 2. BM25 Keyword Search
+    bm25_chunks = []
+    if bm25:
+        tokenized_query = greek_tokenizer(query)
+        bm25_scores = bm25.get_scores(tokenized_query)
+        top_bm25_indices = sorted(
+            range(len(bm25_scores)),
+            key=lambda i: bm25_scores[i],
+            reverse=True
+        )[:n_results]
+        bm25_chunks = [all_chunks[i] for i in top_bm25_indices]
 
-    # --- Συνδύασε και αφαίρεσε διπλότυπα ---
+    # Reciprocal Rank Fusion / Simple Deduplication
     combined = list(dict.fromkeys(semantic_chunks + bm25_chunks))
-    return "\n\n".join(combined)
+    return "\n\n---\n\n".join(combined)
 
 # --- Routes ---
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     context = search_documents(request.user_message)
 
-    messages = [
-        {"role": "system", "content": f"""
-            Είσαι ένας βοηθός που απαντά σε ερωτήσεις βασισμένος ΜΟΝΟ στα παρακάτω κείμενα.
-            Αν η απάντηση δεν βρίσκεται στα κείμενα, πες ότι δεν γνωρίζεις. Για την απάντηση χρησιμοποίησε και τα δεδομένα που υπάρχουν στο ιστορικό της συνομιλίας ακόμα και αν δεν υπάρχει κάτι στο retrieval.
-            Απάντησε πάντοτε στα ελληνικά.
+    system_prompt = f"""
+Είσαι ο επίσημος ψηφιακός βοηθός της Διεύθυνσης Πρωτοβάθμιας Εκπαίδευσης (ΔΠΕ) Αχαΐας.
 
-            Κείμενα:
-            {context}
-        """},
+ΟΔΗΓΙΕΣ ΑΠΑΝΤΗΣΗΣ:
+1. Απάντα αποκλειστικά με βάση τις πληροφορίες που παρέχονται στο παρακάτω ΚΕΙΜΕΝΟ ΑΝΑΦΟΡΑΣ και το ΙΣΤΟΡΙΚΟ ΣΥΝΟΜΙΛΙΑΣ.
+2. Αν η ερώτηση αφορά τηλέφωνο, email ή υπεύθυνο, δώσε ακριβή στοιχεία επικοινωνίας από το κείμενο.
+3. Αν η απάντηση ΔΕΝ υπάρχει στο κείμενο, πες ευγενικά: "Λυπάμαι, δεν διαθέτω αυτή την πληροφορία. Παρακαλώ επικοινωνήστε με τη γραμματεία της ΔΠΕ Αχαΐας."
+4. Να είσαι ευγενικός, επαγγελματίας και σύντομος.
+5. Μην υποθέτεις ή επινοείς κανόνες/τηλέφωνα που δεν αναφέρονται.
+6. Όταν ο χρήστης ρωτάει για καταμέτρηση (π.χ. "πόσοι", "πόσες"), μέτρα προσεκτικά ΟΛΕΣ τις αναφορές που υπάρχουν στο παρακάτω ΚΕΙΜΕΝΟ ΑΝΑΦΟΡΑΣ.
+
+ΚΕΙΜΕΝΟ ΑΝΑΦΟΡΑΣ:
+{context}
+"""
+
+    messages = [
+        {"role": "system", "content": system_prompt},
         *[{"role": h.role, "content": h.content} for h in request.history],
         {"role": "user", "content": request.user_message},
     ]
 
     try:
         completion = await client.chat.completions.create(
-            model    = DEEPSEEK_MODEL,
-            messages = messages,
+            model=DEEPSEEK_MODEL,
+            messages=messages,
+            temperature=0.0,  # 👈 Μηδενική θερμοκρασία για σταθερά/Deterministic αποτελέσματα
         )
         reply = completion.choices[0].message.content
     except Exception as e:
-        # Log the error and return a user-friendly message
-        error_msg = f"DeepSeek API error: {str(e)}"
         await log_conversation(request.session_id, request.user_message, "", request.history, error=error_msg)
         raise HTTPException(status_code=502, detail=f"DeepSeek API error: {str(e)}")
     # Log the conversation (including any errors)
     await log_conversation(request.session_id, request.user_message, reply, request.history)
     return ChatResponse(reply=reply)
-
-
-@app.get("/health")
-async def health():
-    return {"status": "ok"}
-
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("chatbot_server:app", host="0.0.0.0", port=5000, reload=True)

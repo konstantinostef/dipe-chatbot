@@ -2,31 +2,17 @@ version: '3.8'
 
 networks:
   chatbot_net:
+    driver: bridge
 
 services:
-
-  python-app:
-    image: python:3.11-slim
-    container_name: chatbot_running
-    ports:
-      - "5000:5000"
-    volumes:
-      - /home/webuser/chatbot:/app
-    working_dir: /app
-    command: >
-      sh -c "pip install -r requirements.txt && python chatbot_server.py"
-    networks:
-      - chatbot_net
-    depends_on:
-      - chroma
 
   chroma:
     image: chromadb/chroma:latest
     container_name: chroma_db
     ports:
-      - "8000:8000"        # optional: exposes Chroma UI on host for debugging
+      - "8000:8000"
     volumes:
-      - /home/webuser/chatbot/chroma_db:/chroma/chroma
+      - ./chroma_db:/chroma/chroma
     networks:
       - chatbot_net
 
@@ -34,13 +20,34 @@ services:
     image: python:3.11-slim
     container_name: chatbot_indexer
     volumes:
-      - /home/webuser/chatbot:/app
+      - .:/app
     working_dir: /app
     command: >
-      sh -c "pip install -r requirements.txt && python indexer.py"
+      sh -c "pip install --no-cache-dir -r requirements.txt && python indexer.py"
     networks:
       - chatbot_net
     depends_on:
       - chroma
-    profiles:
-      - indexing       # ← won't start automatically, only on demand
+
+  python-app:
+    image: python:3.11-slim
+    container_name: chatbot_running
+    ports:
+      - "5000:5000"
+    environment:
+      # --- LangSmith Tracing ---
+      - LANGCHAIN_TRACING_V2=true
+      - LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}   # 👈 Βάλε το API Key σου
+      - LANGCHAIN_PROJECT=dpe-achaias-chatbot                # 👈 Όνομα του Project σου
+    volumes:
+      - .:/app
+    working_dir: /app
+    # 💥 ΕΔΩ: Καλούμε το chatbot_server.override:app
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt && uvicorn chatbot_server:app --host 0.0.0.0 --port 5000"
+    networks:
+      - chatbot_net
+    depends_on:
+      indexer:
+        condition: service_completed_successfully
