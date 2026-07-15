@@ -61,58 +61,78 @@ def extract_and_chunk(filepath: str) -> list[str]:
             return chunks
         return char_splitter.split_text(text)
 
-def make_chunk_id(filename: str, index: int) -> str:
-    return f"{filename}::chunk{index}"
+def make_chunk_id(rel_path: str, index: int) -> str:
+    # Καθαρισμός του path για ασφαλές ID
+    clean_id = rel_path.replace("\\", "/").replace(" ", "_")
+    return f"{clean_id}::chunk{index}"
 
 def index_documents():
     docs_path = Path(DOCS_DIR)
-    files = (
-        list(docs_path.glob("*.pdf")) +
-        list(docs_path.glob("*.txt")) +
-        list(docs_path.glob("*.md"))
-    )
-    print(files)
+    file_paths = []
+
+    # --- Αλλαγή: Αναδρομική σάρωση υποφακέλων με os.walk ---
+    for root, dirs, files in os.walk(docs_path):
+        for file in files:
+            if file.endswith((".pdf", ".txt", ".md")):
+                full_path = Path(root) / file
+                file_paths.append(full_path)
+
+    print(f"📂 Βρέθηκαν {len(file_paths)} αρχεία προς επεξεργασία στους υποφακέλους.")
 
     if not files:
         print("No documents found t.")
         return
 
-    indexed_filenames = set(f.name for f in files)
+    # Κρατάμε το σχετικό path (relative path) ως αναγνωριστικό (π.χ. "adeies/kanonikes.md")
+    indexed_rel_paths = set(str(p.relative_to(docs_path)).replace("\\", "/") for p in file_paths)
 
     # --- Cleanup: remove chunks for deleted/renamed files ---
     all_indexed = collection.get()
     stored_sources = set(m.get("source") for m in all_indexed["metadatas"])
-    for orphan in stored_sources - indexed_filenames:
+    for orphan in stored_sources - indexed_rel_paths:
         print(f" Removing orphaned file: {orphan}")
         delete_file_chunks(orphan)
 
-    # --- Index new or changed files only ---
-    for filepath in files:
-        filename  = filepath.name
+# --- Index new or changed files only ---
+    for filepath in file_paths:
+        # Σχετική διαδρομή από τον φάκελο docs
+        rel_path = str(filepath.relative_to(docs_path)).replace("\\", "/")
+        
+        # Εξαγωγή ονόματος υποφακέλου/κατηγορίας (αν υπάρχει)
+        parts = rel_path.split("/")
+        category = parts[0] if len(parts) > 1 else "general"
+
         current_hash = file_hash(str(filepath))
-        stored_hash  = get_stored_hash(filename)
+        stored_hash  = get_stored_hash(rel_path)
 
         if current_hash == stored_hash:
-            print(f" Unchanged: {filename} — skipping.")
+            print(f" 🟢 Unchanged: {rel_path} — skipping.")
             continue
 
-        print(f"  {'Updating' if stored_hash else 'Indexing'}: {filename}")
-        delete_file_chunks(filename)
+        print(f" 🔄 {'Updating' if stored_hash else 'Indexing'}: {rel_path} (Category: {category})")
+        delete_file_chunks(rel_path)
 
         chunks = extract_and_chunk(str(filepath))
         print(f"  > {len(chunks)} chunks")
 
+        if not chunks:
+            continue
+
         embeddings = list(embedder.embed(chunks))
 
         collection.upsert(
-            ids        = [make_chunk_id(filename, i) for i in range(len(chunks))],
+            ids        = [make_chunk_id(rel_path, i) for i in range(len(chunks))],
             embeddings = embeddings,
             documents  = chunks,
-            metadatas  = [{"source": filename, "file_hash": current_hash} for _ in chunks],
+            metadatas  = [{
+                "source": rel_path,
+                "category": category,
+                "file_hash": current_hash
+            } for _ in chunks],
         )
-        print(f"  Done.")
+        print(f"  ✅ Done.")
 
-    print(f"\nTotal chunks in DB: {collection.count()}")
+    print(f"\n📊 Total chunks in DB: {collection.count()}")
 
 if __name__ == "__main__":
     index_documents()
