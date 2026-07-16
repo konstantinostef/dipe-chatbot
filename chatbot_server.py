@@ -7,6 +7,7 @@ from typing import Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, model_validator, Field
 from openai import AsyncOpenAI
 import chromadb
@@ -138,7 +139,7 @@ def search_documents(query: str, n_results: int = 20) -> str:
 # --- Routes ---
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
-    context = search_documents(request.user_message)
+    context = await run_in_threadpool(search_documents, request.user_message)
 
     system_prompt = f"""
 Είσαι ο επίσημος ψηφιακός βοηθός της Διεύθυνσης Πρωτοβάθμιας Εκπαίδευσης (ΔΠΕ) Αχαΐας.
@@ -170,7 +171,7 @@ async def chat(request: ChatRequest):
         )
         reply = completion.choices[0].message.content
     except Exception as e:
-        await log_conversation(request.session_id, request.user_message, "", request.history, error=error_msg)
+        await log_conversation(request.session_id, request.user_message, "", request.history, error=str(e))
         raise HTTPException(status_code=502, detail=f"DeepSeek API error: {str(e)}")
     # Log the conversation (including any errors)
     await log_conversation(request.session_id, request.user_message, reply, request.history)
