@@ -39,7 +39,7 @@ services:
       - LANGCHAIN_TRACING_V2=true
       - LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
       - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}   # 👈 Βάλε το API Key σου
-      - LANGCHAIN_PROJECT=dpe-achaias-chatbot                # 👈 Όνομα του Project σου
+      - LANGCHAIN_PROJECT=dpe-chatbot                # 👈 Όνομα του Project σου
     volumes:
       - .:/app
     working_dir: /app

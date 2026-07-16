@@ -2,6 +2,7 @@ import os
 import json
 import uuid
 import re
+import numpy as np
 from datetime import datetime, timezone
 from typing import Optional
 from dotenv import load_dotenv
@@ -51,6 +52,10 @@ def greek_tokenizer(text: str) -> list[str]:
 # --- Initializing BM25 from DB (Do not load raw files here) ---
 db_data = collection.get()
 all_chunks = db_data["documents"] if db_data and db_data["documents"] else []
+all_categories = (
+    [m.get("category", "general") for m in db_data["metadatas"]]
+    if db_data and db_data["metadatas"] else []
+)
 
 if all_chunks:
     tokenized_chunks = [greek_tokenizer(doc) for doc in all_chunks]
@@ -63,6 +68,62 @@ client = AsyncOpenAI(
     api_key=DEEPSEEK_API_KEY,
     base_url="https://api.deepseek.com",
 )
+
+# --- Category classification (centroid-based) ---
+# Add/edit example questions here to improve accuracy for each category.
+CATEGORY_EXAMPLES = {
+    "contact": [
+        "Ποιο είναι το τηλέφωνο επικοινωνίας της υπηρεσίας;",
+        "Με ποιόν θα μιλήσω για ειδική αγωγή;",
+        "Ποιες είναι οι ώρες υποδοχής κοινού;",
+    ],
+    "employees": [
+        "Πόσες άδειες δικαιούμαι;",
+        
+        "Ποια δικαιολογητικά καταθέτω για μετάθεση;",
+    ],
+    "public_services": [
+        "Πώς εκδίδεται ένα πιστοποιητικό;",
+        "Ποια δικαιολογητικά χρειάζονται για αίτημα;",
+        "Πώς καταθέτω αίτηση στην υπηρεσία;",
+    ],
+    "school_units": [
+        "Ποιες είναι οι σχολικές μονάδες της περιοχής;",
+        "Στοιχεία επικοινωνίας ενός σχολείου.",
+        "Ωράριο λειτουργίας σχολικής μονάδας.",
+    ],
+    "students": [
+        "Ποια είναι η διαδικασία εγγραφής μαθητή;",
+        "Ποια δικαιολογητικά χρειάζονται για εγγραφή στο δημοτικό;",
+        "Πώς γίνεται η μεταγραφή μαθητή σε άλλο σχολείο;",
+        "Ποιός θα πάρει το παγκόσμιο κύπελλο;",
+    ],
+}
+
+CATEGORY_CONFIDENCE_THRESHOLD = 0.30  # below this, we search all categories instead of guessing
+
+def _build_category_centroids() -> dict:
+    centroids = {}
+    for category, examples in CATEGORY_EXAMPLES.items():
+        vectors = list(embedder.embed(examples))
+        centroids[category] = np.mean(vectors, axis=0)
+    return centroids
+
+CATEGORY_CENTROIDS = _build_category_centroids()
+
+def _cosine_similarity(a, b) -> float:
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+def classify_category(query: str) -> Optional[str]:
+    """Returns the best-matching category, or None if no category is a confident match."""
+    query_vector = list(embedder.embed([query]))[0]
+    scores = {cat: _cosine_similarity(query_vector, centroid) for cat, centroid in CATEGORY_CENTROIDS.items()}
+    best_category = max(scores, key=scores.get)
+    print(f"Kατηγορία που βρέθηκε '{best_category}' με βαθμολογία {scores[best_category]:.3f} \n")
+    if scores[best_category] < CATEGORY_CONFIDENCE_THRESHOLD:
+        return None
+    print(f"Κατηγορία '{best_category}' επιλέχθηκε για αναζήτηση.\n")
+    return best_category
 
 # --- Schemas ---
 class HistoryEntry(BaseModel):
@@ -111,22 +172,42 @@ async def log_conversation(session_id: str, user_message: str, bot_reply: str, h
 def search_documents(query: str, n_results: int = 20) -> str:
     if not all_chunks:
         return ""
+    print(f"🔍 ΕΡΩΤΗΜΑ: {query} \n")
+    category = classify_category(query)  # None means: search every category
 
-    # 1. Semantic Search
+    # 1. Semantic Search (filtered to the matched category, if confident)
     query_embedding = list(embedder.embed([query]))[0]
-    semantic_results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=n_results,
-    )
+    query_kwargs = {
+        "query_embeddings": [query_embedding],
+        "n_results": n_results,
+        "include": ["documents", "distances", "metadatas"],
+}
+    if category:
+        query_kwargs["where"] = {"category": category}
+    semantic_results = collection.query(**query_kwargs)
     semantic_chunks = semantic_results["documents"][0] if semantic_results["documents"] else []
+    semantic_distances = semantic_results["distances"][0] if semantic_results.get("distances") else []
+    print("Semantic Search returned \n")
+    print("----------------------------\n")
+    for rank, (chunk, distance) in enumerate(zip(semantic_chunks, semantic_distances), start=1):
 
-    # 2. BM25 Keyword Search
+        preview = chunk
+
+        print(f"  #{rank}  distance={distance:.4f}  {preview}...")
+
+
+        print(f"*******************************\n")
+    print(f"----------------------------\n")
+    # 2. BM25 Keyword Search (restricted to the same category, if confident)
     bm25_chunks = []
     if bm25:
         tokenized_query = greek_tokenizer(query)
         bm25_scores = bm25.get_scores(tokenized_query)
+        candidate_indices = range(len(bm25_scores))
+        if category:
+            candidate_indices = [i for i in candidate_indices if all_categories[i] == category]
         top_bm25_indices = sorted(
-            range(len(bm25_scores)),
+            candidate_indices,
             key=lambda i: bm25_scores[i],
             reverse=True
         )[:n_results]
@@ -147,7 +228,7 @@ async def chat(request: ChatRequest):
 ΟΔΗΓΙΕΣ ΑΠΑΝΤΗΣΗΣ:
 1. Απάντα αποκλειστικά με βάση τις πληροφορίες που παρέχονται στο παρακάτω ΚΕΙΜΕΝΟ ΑΝΑΦΟΡΑΣ και το ΙΣΤΟΡΙΚΟ ΣΥΝΟΜΙΛΙΑΣ.
 2. Αν η ερώτηση αφορά τηλέφωνο, email ή υπεύθυνο, δώσε ακριβή στοιχεία επικοινωνίας από το κείμενο.
-3. Αν η απάντηση ΔΕΝ υπάρχει στο κείμενο, πες ευγενικά: "Παρακαλώ επικοινωνήστε με τη γραμματεία της ΔΠΕ Αχαΐας."
+3. Αν η απάντηση ΔΕΝ υπάρχει στο κείμενο, πες ευγενικά: "Σύμφωνα με τις πληροφορίες μου δε μπορώ να απαντήσω σε αυτό. Δοκιμάστε να διατυπώσετε διαφορετικά το ερώτημα."
 4. Να είσαι ευγενικός, επαγγελματίας και σύντομος.
 5. Μην υποθέτεις ή επινοείς κανόνες/τηλέφωνα που δεν αναφέρονται.
 6. Όταν ο χρήστης ρωτάει για καταμέτρηση (π.χ. "πόσοι", "πόσες"), μέτρα προσεκτικά ΟΛΕΣ τις αναφορές που υπάρχουν στο παρακάτω ΚΕΙΜΕΝΟ ΑΝΑΦΟΡΑΣ.
