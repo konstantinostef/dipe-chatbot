@@ -6,6 +6,7 @@ import chromadb
 from fastembed import TextEmbedding
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from pypdf import PdfReader
+from sync_grafis import sync_from_grafis
 
 DOCS_DIR      = "./docs"
 COLLECTION    = "knowledge_base"
@@ -134,5 +135,16 @@ def index_documents():
 
     print(f"\n📊 Total chunks in DB: {collection.count()}")
 
-if __name__ == "__main__":
+def sync_and_index():
+    print("🔄 Έναρξη συγχρονισμού εγγράφων...")
+    try:
+        sync_from_grafis() # Κατεβάζει τα τελευταία αρχεία
+        print("✅ Ο συγχρονισμός ολοκληρώθηκε.")
+    except Exception as e:
+        print(f"⚠️ Αποτυχία συγχρονισμού: {e}. Συνέχιση με τα τοπικά αρχεία.")
+
+    # Στη συνέχεια τρέχει ο κανονικός σου indexer
     index_documents()
+
+if __name__ == "__main__":
+    sync_and_index()

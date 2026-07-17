@@ -9,3 +9,4 @@ langchain-text-splitters
 rank_bm25
 langsmith
 numpy
+webdavclient3

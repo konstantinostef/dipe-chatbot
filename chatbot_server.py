@@ -79,7 +79,8 @@ CATEGORY_EXAMPLES = {
     ],
     "employees": [
         "Πόσες άδειες δικαιούμαι;",
-        
+        "Εγκύκλιος αποσπάσεων εκπαιδευτικών.",
+        "Προθεσμίες για αίτησεις μεταθέσεων.",
         "Ποια δικαιολογητικά καταθέτω για μετάθεση;",
     ],
     "public_services": [
@@ -100,7 +101,7 @@ CATEGORY_EXAMPLES = {
     ],
 }
 
-CATEGORY_CONFIDENCE_THRESHOLD = 0.30  # below this, we search all categories instead of guessing
+CATEGORY_CONFIDENCE_THRESHOLD = 0.4  # below this, we search all categories instead of guessing
 
 def _build_category_centroids() -> dict:
     centroids = {}
