@@ -23,8 +23,19 @@ header_splitter = MarkdownHeaderTextSplitter(
     headers_to_split_on=[("#", "section"), ("##", "subsection"), ("###", "topic")],
     strip_headers=False,  # True - removes header text from chunks | False - keeps it as part of the chunk content
 )
+
 char_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP, separators=["\n\n", "\n", " ", ""]
+    chunk_size=CHUNK_SIZE, 
+    chunk_overlap=CHUNK_OVERLAP, 
+    separators=["\n\n", "\n", ". ", " ", ""],  # Προσθήκη ". " για προστασία προτάσεων
+    # Για docx με πίνακες, χρησιμοποιούμε ειδικό splitter
+)
+
+# Ειδικός splitter για structured data (πίνακες, λίστες)
+structured_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=CHUNK_SIZE,
+    chunk_overlap=CHUNK_OVERLAP,
+    separators=["\n\n", "\n", " | ", " ", ""],  # " | " προστατεύει κελιά πίνακα
 )
 
 def file_hash(filepath: str) -> str:
@@ -53,20 +64,16 @@ def extract_and_chunk(filepath: str) -> list[str]:
     elif filepath.endswith(".docx"):
         try:
             text = docx2txt.process(filepath)
-            if not text.strip():
-                # Fallback σε python-docx αν το docx2txt δεν βρει τίποτα
-                from docx import Document
-                doc = Document(filepath)
-                paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-                tables = []
-                for table in doc.tables:
-                    for row in table.rows:
-                        row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                        if row_text:
-                            tables.append(row_text)
-                text = "\n".join(paragraphs + tables)
             
-            return char_splitter.split_text(text)
+            if not text or not text.strip():
+                return []
+            
+            # Αν το κείμενο έχει πολλά " | " (πίνακες), χρησιμοποιούμε structured splitter
+            if text.count(" | ") > 5:
+                return structured_splitter.split_text(text)
+            else:
+                return char_splitter.split_text(text)
+            
         except Exception as e:
             print(f"  ⚠️ Σφάλμα ανάγνωσης .docx '{filepath}': {e}")
             return []
