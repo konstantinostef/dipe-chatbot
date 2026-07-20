@@ -7,6 +7,7 @@ from fastembed import TextEmbedding
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 from sync_grafis import sync_from_grafis
+import docx2txt
 
 DOCS_DIR      = "./docs"
 COLLECTION    = "knowledge_base"
@@ -49,6 +50,26 @@ def extract_and_chunk(filepath: str) -> list[str]:
         reader = PdfReader(filepath)
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
         return char_splitter.split_text(text)
+    elif filepath.endswith(".docx"):
+        try:
+            text = docx2txt.process(filepath)
+            if not text.strip():
+                # Fallback σε python-docx αν το docx2txt δεν βρει τίποτα
+                from docx import Document
+                doc = Document(filepath)
+                paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+                tables = []
+                for table in doc.tables:
+                    for row in table.rows:
+                        row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                        if row_text:
+                            tables.append(row_text)
+                text = "\n".join(paragraphs + tables)
+            
+            return char_splitter.split_text(text)
+        except Exception as e:
+            print(f"  ⚠️ Σφάλμα ανάγνωσης .docx '{filepath}': {e}")
+            return []
     else:  # .md or .txt
         with open(filepath, "r", encoding="utf-8") as f:
             text = f.read()
@@ -74,7 +95,9 @@ def index_documents():
     # --- Αλλαγή: Αναδρομική σάρωση υποφακέλων με os.walk ---
     for root, dirs, files in os.walk(docs_path):
         for file in files:
-            if file.endswith((".pdf", ".txt", ".md")):
+            if file.startswith("~$"):
+                continue  # Παράλειψη προσωρινών αρχείων Word
+            if file.endswith((".pdf", ".txt", ".md", ".docx")):
                 full_path = Path(root) / file
                 file_paths.append(full_path)
 
