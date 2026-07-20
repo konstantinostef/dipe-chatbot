@@ -201,7 +201,7 @@ def search_documents(query: str, n_results: int = 20) -> str:
     print(f"----------------------------\n")
     # 2. BM25 Keyword Search (restricted to the same category, if confident)
     bm25_chunks = []
-    if bm25:
+    if bm25 and tokenized_chunks:
         tokenized_query = greek_tokenizer(query)
         bm25_scores = bm25.get_scores(tokenized_query)
         candidate_indices = range(len(bm25_scores))

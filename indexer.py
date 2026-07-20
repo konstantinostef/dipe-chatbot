@@ -40,7 +40,7 @@ def get_stored_hash(filename: str) -> str | None:
 
 def delete_file_chunks(filename: str):
     existing = collection.get(where={"source": filename})
-    if existing["ids"]:
+    if existing["ids"] and len(existing["ids"]) > 0:
         collection.delete(ids=existing["ids"])
         print(f"  > Deleted {len(existing['ids'])} old chunks.")
 
@@ -80,8 +80,8 @@ def index_documents():
 
     print(f"📂 Βρέθηκαν {len(file_paths)} αρχεία προς επεξεργασία στους υποφακέλους.")
 
-    if not files:
-        print("No documents found t.")
+    if not file_paths:
+        print("No documents found.")
         return
 
     # Κρατάμε το σχετικό path (relative path) ως αναγνωριστικό (π.χ. "adeies/kanonikes.md")
