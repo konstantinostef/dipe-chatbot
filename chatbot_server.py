@@ -15,6 +15,8 @@ import chromadb
 from fastembed import TextEmbedding
 from rank_bm25 import BM25Okapi
 from langsmith import traceable
+import logging
+from logging.handlers import RotatingFileHandler
 
 app = FastAPI(title="ΔΠΕ Αχαΐας Chatbot API")
 
@@ -152,7 +154,24 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
 
-LOG_FILE = "/app/logs/conversations.jsonl"  # inside the container
+# --- Log Rotation Setup ---
+LOG_FILE = "/app/logs/conversations.jsonl"
+MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+BACKUP_COUNT = 5
+
+# Δημιουργία rotating logger
+conversation_logger = logging.getLogger("conversations")
+conversation_logger.setLevel(logging.INFO)
+conversation_logger.propagate = False  # Να μην πάει στο root logger
+
+handler = RotatingFileHandler(
+    LOG_FILE, 
+    maxBytes=MAX_BYTES, 
+    backupCount=BACKUP_COUNT,
+    encoding="utf-8"
+)
+handler.setFormatter(logging.Formatter('%(message)s'))
+conversation_logger.addHandler(handler)
 
 async def log_conversation(session_id: str, user_message: str, bot_reply: str, history: list, error: str = None):
     entry = {
@@ -164,8 +183,7 @@ async def log_conversation(session_id: str, user_message: str, bot_reply: str, h
         "error":          error,
     }
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    conversation_logger.info(json.dumps(entry, ensure_ascii=False))
 
 # Με το @traceable, η λειτουργία της ChromaDB καταγράφεται αυτόματα στο LangSmith Dashboard!
 @traceable(name="ChromaDB Local Retrieval")
