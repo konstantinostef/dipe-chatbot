@@ -11,3 +11,4 @@ langsmith
 numpy
 webdavclient3
 docx2txt
+slowapi

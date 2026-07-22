@@ -6,7 +6,8 @@ import numpy as np
 from datetime import datetime, timezone
 from typing import Optional
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, model_validator, Field
@@ -17,6 +18,11 @@ from rank_bm25 import BM25Okapi
 from langsmith import traceable
 import logging
 from logging.handlers import RotatingFileHandler
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+from starlette.requests import Request
+from fastapi.responses import JSONResponse
 
 app = FastAPI(title="ΔΠΕ Αχαΐας Chatbot API")
 
@@ -237,10 +243,44 @@ def search_documents(query: str, n_results: int = 20) -> str:
     combined = list(dict.fromkeys(semantic_chunks + bm25_chunks))
     return "\n\n---\n\n".join(combined)
 
+# --- Authentication ---
+API_SECRET_KEY = os.environ.get("API_SECRET_KEY")
+security = HTTPBearer()
+
+async def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    if not API_SECRET_KEY:
+        return  # Αν δεν έχει οριστεί key, επιτρέπουμε όλα (για development)
+    if credentials.credentials != API_SECRET_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+# --- Rate Limiting ---
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# --- Custom Rate Limit Error Handler ---
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(
+        status_code=429,
+        content={
+            "error": "rate_limit",
+            "message": "Έχετε υπερβεί το όριο αιτημάτων. Παρακαλώ περιμένετε 1 λεπτό πριν ξαναδοκιμάσετε.",
+            "retry_after": 60  # seconds
+        }
+    )
+
+
 # --- Routes ---
 @app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
-    context = await run_in_threadpool(search_documents, request.user_message)
+@limiter.limit("15/minute")  # Μέγιστο 15 requests ανά λεπτό ανά IP
+
+async def chat(
+    request: Request,
+    body: ChatRequest,
+    token: str = Depends(verify_token)
+):
+    context = await run_in_threadpool(search_documents, body.user_message)
 
     system_prompt = f"""
 Είσαι ο επίσημος ψηφιακός βοηθός της Διεύθυνσης Πρωτοβάθμιας Εκπαίδευσης (ΔΠΕ) Αχαΐας.
@@ -260,8 +300,8 @@ async def chat(request: ChatRequest):
 
     messages = [
         {"role": "system", "content": system_prompt},
-        *[{"role": h.role, "content": h.content} for h in request.history],
-        {"role": "user", "content": request.user_message},
+        *[{"role": h.role, "content": h.content} for h in body.history],
+        {"role": "user", "content": body.user_message},
     ]
 
     try:
@@ -272,8 +312,8 @@ async def chat(request: ChatRequest):
         )
         reply = completion.choices[0].message.content
     except Exception as e:
-        await log_conversation(request.session_id, request.user_message, "", request.history, error=str(e))
+        await log_conversation(body.session_id, body.user_message, "", body.history, error=str(e))
         raise HTTPException(status_code=502, detail=f"DeepSeek API error: {str(e)}")
     # Log the conversation (including any errors)
-    await log_conversation(request.session_id, request.user_message, reply, request.history)
+    await log_conversation(body.session_id, body.user_message, reply, body.history)
     return ChatResponse(reply=reply)
